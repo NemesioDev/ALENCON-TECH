@@ -1,4 +1,5 @@
 import { prisma } from './prisma';
+import { getRtcEngine } from './rtc/rtcEngine';
 
 export const EMPRESAS_DEMO = [
   {
@@ -488,6 +489,215 @@ export async function runSeed() {
         },
       ],
     });
+  }
+
+  // 9. Sincroniza as 36 tabelas oficiais da Reforma Tributária (RTC Receita Federal V0059) e simulações iniciais no banco Supabase
+  try {
+    const RTC = getRtcEngine();
+    const dadosBrutos = RTC?.DADOS_BRUTOS;
+    if (dadosBrutos && dadosBrutos.tabelas) {
+      const totalTabelas = await prisma.tabelaBaseRtc.count();
+      if (totalTabelas === 0) {
+        const entries = Object.entries(dadosBrutos.tabelas) as [
+          string,
+          { cols: string[]; rows: unknown[][] }
+        ][];
+        await prisma.tabelaBaseRtc.createMany({
+          data: entries.map(([nomeTabela, info]) => ({
+            nomeTabela,
+            versaoMigracao: dadosBrutos.meta?.ultimaMigracao || 'V0059',
+            descricaoMigracao:
+              dadosBrutos.meta?.descricao || 'Base Oficial Calculadora RTC Receita Federal',
+            totalRegistros: Array.isArray(info.rows) ? info.rows.length : 0,
+            colunasJson: JSON.stringify(info.cols || []),
+            amostraJson: JSON.stringify((info.rows || []).slice(0, 3)),
+          })),
+        });
+      }
+    }
+
+    const totalSimulacoesRtc = await prisma.simulacaoRtc.count();
+    if (totalSimulacoesRtc === 0 && RTC?.Calculadora) {
+      const listaEmp = await prisma.empresasClientes.findMany({
+        orderBy: { id: 'asc' },
+      });
+
+      const exemplosIniciais = [
+        {
+          titulo: 'Venda Mercadoria Cesta Básica / Redução 60% (NF-e 55)',
+          empresa: listaEmp[0] || null,
+          natureza: 'ncm',
+          descricaoNcmNbs: 'Camarões congelados (NCM 03061710)',
+          municipioNome: 'São Paulo',
+          perfil: {
+            regime: 'REGULAR',
+            regApIBSCBSSN: '',
+            tipoDocumento: 55,
+            data: '2027-03-01',
+            ufOrigem: 'SP',
+            uf: 'SP',
+            municipio: '3550308',
+            tpEnteGov: '',
+            item: {
+              ncm: '03061710',
+              nbs: '',
+              cst: '200',
+              cClassTrib: '200034',
+              baseCalculo: '10.000,00',
+              quantidade: '1',
+              unidade: 'UN',
+              componentes: {},
+              aliquotasNominais: {
+                cbs: '8,8',
+                ibsEstadual: '17,7',
+                ibsMunicipal: '0',
+              },
+            },
+          },
+        },
+        {
+          titulo: 'Operação Tributação Integral 2027 (Simples Nacional — Apuração Regular IBS/CBS)',
+          empresa: listaEmp[2] || listaEmp[0] || null,
+          natureza: 'ncm',
+          descricaoNcmNbs: 'Águas minerais e gaseificadas (NCM 22021000)',
+          municipioNome: 'Rio de Janeiro',
+          perfil: {
+            regime: 'SN_ME_EPP',
+            regApIBSCBSSN: '3',
+            tipoDocumento: 55,
+            data: '2027-03-01',
+            ufOrigem: 'RJ',
+            uf: 'RJ',
+            municipio: '3304557',
+            tpEnteGov: '',
+            item: {
+              ncm: '22021000',
+              nbs: '',
+              cst: '000',
+              cClassTrib: '000001',
+              baseCalculo: '5.000,00',
+              quantidade: '100',
+              unidade: 'UN',
+              componentes: {},
+              aliquotasNominais: {
+                cbs: '8,8',
+                ibsEstadual: '17,7',
+                ibsMunicipal: '0',
+                impostoSeletivo: {
+                  adValorem: '10',
+                  adRem: '0',
+                },
+              },
+              impostoSeletivo: {
+                cst: '000',
+                cClassTrib: '000001',
+                baseCalculo: '5.000,00',
+                impostoInformado: '',
+                quantidade: '100',
+                unidade: 'UN',
+              },
+            },
+          },
+        },
+        {
+          titulo: 'Período de Teste 2026 — Alíquotas Oficiais da Receita (CBS 0,9% / IBS 0,1%)',
+          empresa: listaEmp[4] || listaEmp[0] || null,
+          natureza: 'ncm',
+          descricaoNcmNbs: 'Camarões congelados (NCM 03061710)',
+          municipioNome: 'Curitiba',
+          perfil: {
+            regime: 'REGULAR',
+            regApIBSCBSSN: '',
+            tipoDocumento: 55,
+            data: '2026-06-15',
+            ufOrigem: 'PR',
+            uf: 'PR',
+            municipio: '4106902',
+            tpEnteGov: '',
+            item: {
+              ncm: '03061710',
+              nbs: '',
+              cst: '000',
+              cClassTrib: '000001',
+              baseCalculo: '25.000,00',
+              quantidade: '1',
+              unidade: 'UN',
+              componentes: {},
+            },
+          },
+        },
+      ];
+
+      for (const ex of exemplosIniciais) {
+        const calc = RTC.Calculadora.calcular(ex.perfil);
+        if (calc && calc.ok && calc.resultado) {
+          const r = calc.resultado;
+          await prisma.simulacaoRtc.create({
+            data: {
+              empresaId: ex.empresa ? ex.empresa.id : null,
+              titulo: ex.titulo,
+              regime: ex.perfil.regime,
+              regApIBSCBSSN: String(ex.perfil.regApIBSCBSSN || ''),
+              tipoDocumento: String(ex.perfil.tipoDocumento || ''),
+              dataFatoGerador: ex.perfil.data,
+              ufOrigem: ex.perfil.ufOrigem,
+              ufDestino: ex.perfil.uf,
+              municipioCodigo: String(ex.perfil.municipio),
+              municipioNome: ex.municipioNome,
+              tpEnteGov: String(ex.perfil.tpEnteGov || ''),
+              natureza: ex.natureza,
+              codigoNcmNbs: ex.perfil.item.ncm || ex.perfil.item.nbs || '',
+              descricaoNcmNbs: ex.descricaoNcmNbs,
+              cst: ex.perfil.item.cst,
+              cClassTrib: ex.perfil.item.cClassTrib,
+              descricaoClassTrib: r.classificacao?.descricao || '',
+              valorOperacao: ex.perfil.item.baseCalculo,
+              aliquotaCbs: ex.perfil.item.aliquotasNominais?.cbs || '0.9',
+              aliquotaIbsUf: ex.perfil.item.aliquotasNominais?.ibsEstadual || '0.1',
+              aliquotaIbsMun: ex.perfil.item.aliquotasNominais?.ibsMunicipal || '0',
+              temImpostoSeletivo: Boolean(r.IS),
+              valorIbsUf: r.IBSUF?.valorDevido || '0.00',
+              valorIbsMun: r.IBSMun?.valorDevido || '0.00',
+              valorIbsTotal: r.totais?.IBS || '0.00',
+              valorCbs: r.totais?.CBS || '0.00',
+              valorIs: r.totais?.IS || '0.00',
+              valorTotalGeral: r.totais?.geral || '0.00',
+              versaoBase: r.versaoBase || 'V0059',
+              perfilJson: JSON.stringify(ex.perfil),
+              resultadoJson: JSON.stringify(calc),
+            },
+          });
+        }
+      }
+    }
+  } catch (rtcErr) {
+    console.warn('Aviso ao popular tabelas iniciais da Calculadora RTC:', rtcErr);
+  }
+
+  // 10. Garante que Row Level Security (RLS) esteja ativo em todas as tabelas públicas no Supabase
+  const tabelasPublicas = [
+    'configuracao_escritorio',
+    'empresas_clientes',
+    'historico_guias_das',
+    'obligation_rules',
+    'obligation_instances',
+    'fiscal_checks',
+    'fiscal_occurrences',
+    'tasks',
+    'client_hub_requests',
+    'audit_logs',
+    'simulacoes_rtc',
+    'tabelas_base_rtc',
+  ];
+
+  for (const tabela of tabelasPublicas) {
+    try {
+      await prisma.$executeRawUnsafe(
+        `ALTER TABLE public."${tabela}" ENABLE ROW LEVEL SECURITY;`
+      );
+    } catch {
+      // Ignora caso o banco local não suporte políticas do Supabase
+    }
   }
 
   console.log('✅ Seed Alencon Tech concluído com todos os módulos do PDF!');

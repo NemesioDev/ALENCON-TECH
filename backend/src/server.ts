@@ -17,6 +17,7 @@ import {
   inicializarBucketsSupabase,
   uploadPdfParaSupabaseStorage,
 } from './supabaseClient';
+import { getRtcEngine } from './rtc/rtcEngine';
 
 dotenv.config();
 
@@ -1821,6 +1822,179 @@ app.get('/api/dashboard-geral', async (req, res) => {
     console.error('Erro em GET /api/dashboard-geral:', error);
     res.status(500).json({
       erro: 'Falha ao carregar o Dashboard Geral 360º.',
+      detalhes: error.message,
+    });
+  }
+});
+
+// ============================================================================
+// MÓDULO CALCULADORA RTC (REFORMA TRIBUTÁRIA: IBS, CBS & IMPOSTO SELETIVO)
+// ============================================================================
+
+app.get('/api/rtc/painel', async (_req, res) => {
+  try {
+    const RTC = getRtcEngine();
+    const meta = RTC?.Repo ? RTC.Repo.meta() : { ultimaMigracao: 'V0059', descricao: 'Base Oficial Receita Federal' };
+
+    let [simulacoes, tabelasBase] = await Promise.all([
+      prisma.simulacaoRtc.findMany({
+        include: { empresa: true },
+        orderBy: { createdAt: 'desc' },
+      }),
+      prisma.tabelaBaseRtc.findMany({
+        orderBy: { nomeTabela: 'asc' },
+      }),
+    ]);
+
+    // Caso o banco ainda não tenha sido populado com as 36 tabelas da Receita ou simulações iniciais, sincroniza sob demanda
+    if (tabelasBase.length === 0 && RTC?.DADOS_BRUTOS?.tabelas) {
+      const entries = Object.entries(RTC.DADOS_BRUTOS.tabelas) as [
+        string,
+        { cols: string[]; rows: unknown[][] }
+      ][];
+      await prisma.tabelaBaseRtc.createMany({
+        data: entries.map(([nomeTabela, info]) => ({
+          nomeTabela,
+          versaoMigracao: RTC.DADOS_BRUTOS.meta?.ultimaMigracao || 'V0059',
+          descricaoMigracao:
+            RTC.DADOS_BRUTOS.meta?.descricao || 'Base Oficial Calculadora RTC Receita Federal',
+          totalRegistros: Array.isArray(info.rows) ? info.rows.length : 0,
+          colunasJson: JSON.stringify(info.cols || []),
+          amostraJson: JSON.stringify((info.rows || []).slice(0, 3)),
+        })),
+        skipDuplicates: true,
+      });
+      tabelasBase = await prisma.tabelaBaseRtc.findMany({
+        orderBy: { nomeTabela: 'asc' },
+      });
+    }
+
+    const totalRegistrosReceita = tabelasBase.reduce((acc, t) => acc + t.totalRegistros, 0);
+    const somaIbs = simulacoes.reduce((acc, s) => acc + (Number(s.valorIbsTotal) || 0), 0);
+    const somaCbs = simulacoes.reduce((acc, s) => acc + (Number(s.valorCbs) || 0), 0);
+    const somaIs = simulacoes.reduce((acc, s) => acc + (Number(s.valorIs) || 0), 0);
+    const somaGeral = simulacoes.reduce((acc, s) => acc + (Number(s.valorTotalGeral) || 0), 0);
+
+    res.json({
+      meta,
+      resumo: {
+        totalSimulacoes: simulacoes.length,
+        totalTabelasReceita: tabelasBase.length,
+        totalRegistrosReceita,
+        somaIbs: somaIbs.toFixed(2),
+        somaCbs: somaCbs.toFixed(2),
+        somaIs: somaIs.toFixed(2),
+        somaGeral: somaGeral.toFixed(2),
+      },
+      simulacoes,
+      tabelasBase,
+    });
+  } catch (error: any) {
+    console.error('Erro em GET /api/rtc/painel:', error);
+    res.status(500).json({
+      erro: 'Falha ao carregar painel da Calculadora RTC no banco de dados.',
+      detalhes: error.message,
+    });
+  }
+});
+
+app.post('/api/rtc/calcular', async (req, res) => {
+  try {
+    const RTC = getRtcEngine();
+    const {
+      perfil,
+      salvarNoBanco = true,
+      empresaId,
+      titulo,
+      natureza,
+      descricaoNcmNbs,
+      municipioNome,
+    } = req.body || {};
+
+    if (!perfil) {
+      return res.status(400).json({ erro: 'Informe o objeto perfil para cálculo RTC.' });
+    }
+
+    const calc = RTC.Calculadora.calcular(perfil);
+    let simulacaoSalva = null;
+
+    if (calc.ok && calc.resultado && salvarNoBanco) {
+      const r = calc.resultado;
+      const it = perfil.item || {};
+      const codigoNcmNbs = it.ncm || it.nbs || '';
+      const nat = natureza || (it.nbs ? 'nbs' : 'ncm');
+
+      simulacaoSalva = await prisma.simulacaoRtc.create({
+        data: {
+          empresaId: empresaId ? Number(empresaId) : null,
+          titulo:
+            titulo ||
+            `Apuração ${ nat.toUpperCase() } ${codigoNcmNbs} (cClassTrib ${it.cClassTrib || ''})`,
+          regime: String(perfil.regime || 'REGULAR'),
+          regApIBSCBSSN: String(perfil.regApIBSCBSSN || ''),
+          tipoDocumento: String(perfil.tipoDocumento ?? ''),
+          dataFatoGerador: String(perfil.data || '2027-03-01'),
+          ufOrigem: String(perfil.ufOrigem || 'SP'),
+          ufDestino: String(perfil.uf || 'SP'),
+          municipioCodigo: String(perfil.municipio || ''),
+          municipioNome: String(municipioNome || ''),
+          tpEnteGov: String(perfil.tpEnteGov || ''),
+          natureza: nat,
+          codigoNcmNbs,
+          descricaoNcmNbs: String(descricaoNcmNbs || ''),
+          cst: String(it.cst || ''),
+          cClassTrib: String(it.cClassTrib || ''),
+          descricaoClassTrib: String(r.classificacao?.descricao || ''),
+          valorOperacao: String(it.baseCalculo || r.IBSUF?.base || r.CBS?.base || '0'),
+          aliquotaCbs: String(it.aliquotasNominais?.cbs || r.CBS?.aliquotaPct || '0'),
+          aliquotaIbsUf: String(it.aliquotasNominais?.ibsEstadual || r.IBSUF?.aliquotaPct || '0'),
+          aliquotaIbsMun: String(it.aliquotasNominais?.ibsMunicipal || r.IBSMun?.aliquotaPct || '0'),
+          temImpostoSeletivo: Boolean(r.IS),
+          valorIbsUf: String(r.IBSUF?.valorDevido || '0.00'),
+          valorIbsMun: String(r.IBSMun?.valorDevido || '0.00'),
+          valorIbsTotal: String(r.totais?.IBS || '0.00'),
+          valorCbs: String(r.totais?.CBS || '0.00'),
+          valorIs: String(r.totais?.IS || '0.00'),
+          valorTotalGeral: String(r.totais?.geral || '0.00'),
+          versaoBase: String(r.versaoBase || 'V0059'),
+          perfilJson: JSON.stringify(perfil),
+          resultadoJson: JSON.stringify(calc),
+        },
+        include: { empresa: true },
+      });
+
+      await prisma.auditLog.create({
+        data: {
+          autor: 'Calculadora RTC (Reforma Tributária)',
+          modulo: 'COMPLIANCE',
+          acao: 'CALCULO_RTC_IBS_CBS_IS',
+          detalhes: `Simulação #${simulacaoSalva.id} gravada no Supabase (${simulacaoSalva.titulo}) — Total IBS+CBS+IS: R$ ${simulacaoSalva.valorTotalGeral}`,
+          custoEstimado: 0.0,
+        },
+      });
+    }
+
+    return res.json({
+      ...calc,
+      simulacaoSalva,
+    });
+  } catch (error: any) {
+    console.error('Erro em POST /api/rtc/calcular:', error);
+    return res.status(500).json({
+      erro: 'Falha ao processar cálculo RTC no servidor.',
+      detalhes: error.message,
+    });
+  }
+});
+
+app.delete('/api/rtc/simulacoes/:id', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    await prisma.simulacaoRtc.delete({ where: { id } });
+    res.json({ sucesso: true, mensagem: 'Simulação RTC removida do banco de dados.' });
+  } catch (error: any) {
+    res.status(500).json({
+      erro: 'Não foi possível excluir a simulação RTC.',
       detalhes: error.message,
     });
   }

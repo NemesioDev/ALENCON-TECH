@@ -56,6 +56,7 @@ model EmpresasClientes {
   ocorrenciasFiscais  FiscalOccurrence[]
   tarefas             Task[]
   solicitacoesHub     ClientHubRequest[]
+  simulacoesRtc       SimulacaoRtc[]
 
   @@map("empresas_clientes")
 }
@@ -221,4 +222,63 @@ model AuditLog {
   createdAt      DateTime @default(now())
 
   @@map("audit_logs")
+}
+
+// ============================================================================
+// MÓDULO CALCULADORA RTC (REFORMA TRIBUTÁRIA: IBS, CBS & IMPOSTO SELETIVO)
+// ============================================================================
+
+model SimulacaoRtc {
+  id                  Int               @id @default(autoincrement())
+  organizationId      String            @default("org_alencon_001")
+  empresaId           Int?
+  empresa             EmpresasClientes? @relation(fields: [empresaId], references: [id], onDelete: SetNull)
+  titulo              String            @default("Simulação Reforma Tributária")
+  regime              String            // "REGULAR" | "SN_ME_EPP" | "SN_PENDENTE" | "MEI"
+  regApIBSCBSSN       String            @default("")
+  tipoDocumento       String            @default("55") // "55" (NF-e) | "65" (NFC-e) | "91" (NFS-e) | ""
+  dataFatoGerador     String            @default("2027-03-01")
+  ufOrigem            String            @default("SP")
+  ufDestino           String            @default("SP")
+  municipioCodigo     String            @default("3550308")
+  municipioNome       String            @default("São Paulo")
+  tpEnteGov           String            @default("")
+  natureza            String            @default("ncm") // "ncm" | "nbs"
+  codigoNcmNbs        String
+  descricaoNcmNbs     String            @default("")
+  cst                 String
+  cClassTrib          String
+  descricaoClassTrib  String            @default("")
+  valorOperacao       String
+  aliquotaCbs         String            @default("")
+  aliquotaIbsUf       String            @default("")
+  aliquotaIbsMun      String            @default("")
+  temImpostoSeletivo  Boolean           @default(false)
+  valorIbsUf          String            @default("0.00")
+  valorIbsMun         String            @default("0.00")
+  valorIbsTotal       String            @default("0.00")
+  valorCbs            String            @default("0.00")
+  valorIs             String            @default("0.00")
+  valorTotalGeral     String            @default("0.00")
+  versaoBase          String            @default("V0059")
+  perfilJson          String            @db.Text
+  resultadoJson       String            @db.Text
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+
+  @@map("simulacoes_rtc")
+}
+
+model TabelaBaseRtc {
+  id                Int      @id @default(autoincrement())
+  organizationId    String   @default("org_alencon_001")
+  nomeTabela        String   @unique
+  versaoMigracao    String   @default("V0059")
+  descricaoMigracao String   @default("")
+  totalRegistros    Int      @default(0)
+  colunasJson       String   @db.Text
+  amostraJson       String   @db.Text
+  updatedAt         DateTime @updatedAt
+
+  @@map("tabelas_base_rtc")
 }

@@ -30,6 +30,7 @@ import {
   Bot,
   Users,
   Activity,
+  Calculator,
 } from 'lucide-react';
 import {
   EmpresaCliente,
@@ -51,10 +52,12 @@ import {
   GovernancaSaaSView,
 } from './components/ModulosAlencon';
 import { DashboardGeralView } from './components/DashboardGeralView';
+import { CalculadoraRtcView } from './components/CalculadoraRtcView';
 
 type AbaAtiva =
   | 'visao_geral'
   | 'emissao_das'
+  | 'calculadora_rtc'
   | 'fiscal_monitor'
   | 'compliance'
   | 'ai_assistant'
@@ -606,6 +609,13 @@ export default function App() {
       icone: <FileCheck2 className="w-5 h-5 shrink-0" />,
     },
     {
+      id: 'calculadora_rtc',
+      titulo: 'Calculadora RTC (IBS/CBS)',
+      subtitulo: 'Reforma Tributária & IS',
+      icone: <Calculator className="w-5 h-5 shrink-0" />,
+      badge: 'Novo · V0059',
+    },
+    {
       id: 'fiscal_monitor',
       titulo: 'Fiscal Monitor',
       subtitulo: 'Situação Fiscal & Eventos',
@@ -751,6 +761,8 @@ export default function App() {
               {abaAtiva === 'visao_geral' &&
                 'Dashboard Geral 360º — Aparato Completo do Sistema e Empresas'}
               {abaAtiva === 'emissao_das' && 'Painel de Emissão de DAS em Lote (Integra Contador)'}
+              {abaAtiva === 'calculadora_rtc' &&
+                'Calculadora RTC — IBS, CBS e Imposto Seletivo (Reforma Tributária · Base Receita V0059)'}
               {abaAtiva === 'fiscal_monitor' &&
                 'Módulo 1 — Fiscal Monitor (Situação Fiscal, Eventos e Ocorrências)'}
               {abaAtiva === 'compliance' &&
@@ -800,8 +812,9 @@ export default function App() {
           )}
 
           {/* ===================================================================
-              MÓDULOS DO PDF ALENCON TECH
+              MÓDULOS DO PDF ALENCON TECH + CALCULADORA RTC (REFORMA TRIBUTÁRIA)
              =================================================================== */}
+          {abaAtiva === 'calculadora_rtc' && <CalculadoraRtcView empresas={empresas} />}
           {abaAtiva === 'fiscal_monitor' && <FiscalMonitorView empresas={empresas} />}
           {abaAtiva === 'compliance' && <ComplianceMonitorView competencia={competencia} />}
           {abaAtiva === 'ai_assistant' && <AiAssistantView />}
